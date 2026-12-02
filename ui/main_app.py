@@ -2,7 +2,7 @@ import os
 import sys
 from datetime import datetime
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QRect, Qt
 from PySide6.QtGui import QCursor, QIcon
 import json
 from pathlib import Path
@@ -26,6 +26,11 @@ from PySide6.QtWidgets import (
 from services.config_store import (
     load_config, save_config,
     get_or_create_pdf_history_entry, set_pdf_config_path,
+)
+from ui.desktop_region import (
+    DesktopSelectionMonitor,
+    RegionBorderOverlay,
+    RegionSelectOverlay,
 )
 from ui.pdf_viewer import PDFViewer
 from ui.reader_tab import ReaderTab
@@ -382,9 +387,15 @@ class MainApp(QWidget):
 
         self._config = load_config()
         self._current_pdf = None
+        self._region_logical: QRect | None = None
+        self._region_overlay: RegionSelectOverlay | None = None
+        self._region_border = RegionBorderOverlay()
+        self._region_monitor = DesktopSelectionMonitor(parent=self)
         self._setup_ui()
+        self._region_monitor.text_captured.connect(self.reader_tab.on_desktop_selection)
         self._restore_window_size()
         self._restore_auto_complete()
+        self._restore_desktop_region()
 
     def _setup_ui(self):
         root = QVBoxLayout(self)
@@ -407,6 +418,16 @@ class MainApp(QWidget):
         open_btn = QPushButton("打开 PDF")
         open_btn.clicked.connect(self._open_pdf)
         top.addWidget(open_btn)
+
+        self._map_region_btn = QPushButton("映射桌面区域")
+        self._map_region_btn.clicked.connect(self._start_region_mapping)
+        top.addWidget(self._map_region_btn)
+
+        self._region_toggle_btn = QPushButton("区域取词: 关")
+        self._region_toggle_btn.setCheckable(True)
+        self._region_toggle_btn.setEnabled(False)
+        self._region_toggle_btn.toggled.connect(self._on_region_toggled)
+        top.addWidget(self._region_toggle_btn)
 
         self.file_label = QLabel("未打开文件")
         self.file_label.setStyleSheet("color: gray;")
@@ -450,6 +471,7 @@ class MainApp(QWidget):
 
     def showEvent(self, event):
         super().showEvent(event)
+        self._region_monitor.set_exclude_hwnd(int(self.winId()))
         if getattr(self, '_spliter_init_done', False):
             return
         self._spliter_init_done = True
@@ -601,7 +623,67 @@ class MainApp(QWidget):
         enabled = self._config.get("auto_complete_enabled", False)
         self.pdf_viewer.set_auto_complete_enabled(enabled)
 
+    def _start_region_mapping(self):
+        self._region_monitor.set_enabled(False)
+        self._region_border.hide()
+        overlay = RegionSelectOverlay()
+        overlay.region_selected.connect(self._on_region_selected)
+        overlay.cancelled.connect(self._on_region_cancelled)
+        self._region_overlay = overlay
+        overlay.show()
+        overlay.activateWindow()
+
+    def _on_region_selected(self, logical_rect: QRect, phys_rect: tuple):
+        self._region_overlay = None
+        self._region_logical = logical_rect
+        self._region_monitor.set_region(tuple(int(v) for v in phys_rect))
+        self._config["desktop_region"] = {
+            "logical": [logical_rect.x(), logical_rect.y(), logical_rect.width(), logical_rect.height()],
+            "physical": [int(v) for v in phys_rect],
+        }
+        self._region_toggle_btn.setEnabled(True)
+        if not self._region_toggle_btn.isChecked():
+            self._region_toggle_btn.setChecked(True)
+        else:
+            self._on_region_toggled(True)
+        save_config(self._config)
+
+    def _on_region_cancelled(self):
+        self._region_overlay = None
+        if self._region_toggle_btn.isChecked() and self._region_logical is not None:
+            self._region_border.show_region(self._region_logical)
+            self._region_monitor.set_enabled(True)
+
+    def _on_region_toggled(self, enabled: bool):
+        self._region_toggle_btn.setText("区域取词: 开" if enabled else "区域取词: 关")
+        self._config["desktop_region_enabled"] = bool(enabled)
+        save_config(self._config)
+        if enabled and self._region_logical is not None:
+            self._region_border.show_region(self._region_logical)
+            self._region_monitor.set_enabled(True)
+        else:
+            self._region_monitor.set_enabled(False)
+            self._region_border.hide()
+
+    def _restore_desktop_region(self):
+        saved = self._config.get("desktop_region")
+        if not isinstance(saved, dict):
+            return
+        logical = saved.get("logical")
+        physical = saved.get("physical")
+        if (
+            isinstance(logical, list) and len(logical) == 4
+            and isinstance(physical, list) and len(physical) == 4
+        ):
+            self._region_logical = QRect(*(int(v) for v in logical))
+            self._region_monitor.set_region(tuple(int(v) for v in physical))
+            self._region_toggle_btn.setEnabled(True)
+            if self._config.get("desktop_region_enabled", False):
+                self._region_toggle_btn.setChecked(True)
+
     def closeEvent(self, event):
+        self._region_monitor.set_enabled(False)
+        self._region_border.close()
         sizes = self._splitter.sizes()
         if len(sizes) == 2:
             self._config["right_panel_width"] = sizes[1]

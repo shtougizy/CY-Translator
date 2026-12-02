@@ -22,3 +22,7 @@ __pycache__/
 /build/
 /dist/
 /translator.spec
+
+# 本地虚拟环境
+/.venv/
+/.venv-cytranslator/

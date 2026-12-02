@@ -998,6 +998,17 @@ class ReaderTab(QWidget):
             self._translating = True
             self._do_fast_translate(text, cache_mode="phrase")
 
+    def on_desktop_selection(self, text: str):
+        """Translate text captured from a mapped desktop region."""
+        cleaned = (text or "").strip()
+        if not cleaned or self._translating:
+            return
+        self._last_pdf_selection = cleaned
+        self._pending_sentences = None
+        self.cache_hint.hide()
+        self._translating = True
+        self._do_fast_translate(cleaned, cache_mode="desktop", allow_no_file=True)
+
     # ── Phrase handler ─────────────────────────────────────────
 
     def _handle_phrase(self, text: str):
@@ -1535,8 +1546,9 @@ class ReaderTab(QWidget):
     # ── Translate + cache write ──────────────────────────────────
 
     def _do_fast_translate(self, text: str, cache_mode: str = "phrase",
-                            sentence_meta: dict | None = None):
-        if not text or not self._current_file:
+                            sentence_meta: dict | None = None,
+                            allow_no_file: bool = False):
+        if not text or (not allow_no_file and not self._current_file):
             return
 
         url, key, model, prompt = self._get_llm_kwargs("fast")
@@ -1556,6 +1568,9 @@ class ReaderTab(QWidget):
     def _on_fast_done(self, ok, data, cache_mode: str, sentence_meta: dict | None,
                       src: str = ""):
         if ok:
+            if cache_mode == "desktop":
+                self._show_result(data, -1, -1)
+                return
             lo, hi = self._pdf_viewer.get_selection_range()
             _lo = lo if lo is not None else -1
             _hi = hi if hi is not None else -1
